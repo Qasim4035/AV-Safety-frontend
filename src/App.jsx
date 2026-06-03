@@ -23,6 +23,36 @@ function estimateDistance(className, bboxHeight) {
   return Math.max(0.3, Math.min(dist, 50)); // clamp between 0.3m and 50m
 }
 
+let offscreenCanvas = null;
+function getOffscreenCanvas() {
+  if (!offscreenCanvas) {
+    offscreenCanvas = document.createElement('canvas');
+  }
+  return offscreenCanvas;
+}
+
+function blurRegion(video, ctx, x, y, w, h, size = 12) {
+  const tempCanvas = getOffscreenCanvas();
+  tempCanvas.width = size;
+  tempCanvas.height = size;
+  const tempCtx = tempCanvas.getContext('2d');
+
+  const sx = Math.max(0, x);
+  const sy = Math.max(0, y);
+  const sw = Math.min(video.videoWidth - sx, w);
+  const sh = Math.min(video.videoHeight - sy, h);
+
+  if (sw > 0 && sh > 0) {
+    tempCtx.imageSmoothingEnabled = false;
+    tempCtx.drawImage(video, sx, sy, sw, sh, 0, 0, size, size);
+    
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(tempCanvas, 0, 0, size, size, sx, sy, sw, sh);
+    ctx.restore();
+  }
+}
+
 const Gauge = ({ speed }) => {
   const radius = 120;
   const strokeWidth = 14;
@@ -124,11 +154,74 @@ function App() {
     canvas.height = video.videoHeight;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    // 1. Draw raw video frame onto canvas
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // 2. Detect objects
     const predictions = await modelRef.current.detect(video);
 
     let minDist = Infinity;
     let closestLabel = '';
 
+    // Pass 1: Apply privacy blur using pixel downscale method (works in all browsers)
+    predictions.forEach(pred => {
+      const [x, y, w, h] = pred.bbox;
+
+      if (pred.class === 'person') {
+        // Blur the entire face zone (top 40% of person bounding box)
+        const faceX = x;
+        const faceY = y;
+        const faceW = w;
+        const faceH = h * 0.40;
+
+        // Apply 5 passes of pixelation blur for a strong effect
+        for (let i = 0; i < 5; i++) {
+          blurRegion(video, ctx, faceX, faceY, faceW, faceH, 8);
+        }
+
+        // Red dashed border around face zone
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([5, 5]);
+        ctx.strokeRect(faceX, faceY, faceW, faceH);
+        ctx.setLineDash([]);
+
+        // Label: FACE BLURRED
+        ctx.fillStyle = 'rgba(239,68,68,0.85)';
+        ctx.fillRect(faceX, faceY - 20, faceW, 20);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 11px Inter';
+        ctx.fillText('🔴 FACE BLURRED', faceX + 4, faceY - 5);
+
+      } else if (['car', 'truck', 'bus', 'motorcycle'].includes(pred.class)) {
+        // Blur the license plate zone (lower-center of vehicle)
+        const plateW = w * 0.50;
+        const plateH = h * 0.20;
+        const plateX = x + (w - plateW) / 2;
+        const plateY = y + h * 0.70;
+
+        // Apply 3 passes for plate blur
+        for (let i = 0; i < 3; i++) {
+          blurRegion(video, ctx, plateX, plateY, plateW, plateH, 6);
+        }
+
+        // Gold dashed border around plate zone
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.strokeRect(plateX, plateY, plateW, plateH);
+        ctx.setLineDash([]);
+
+        // Label: PLATE BLURRED
+        ctx.fillStyle = 'rgba(251,191,36,0.9)';
+        ctx.fillRect(plateX, plateY - 18, plateW, 18);
+        ctx.fillStyle = '#000';
+        ctx.font = 'bold 10px Inter';
+        ctx.fillText('🟡 PLATE BLURRED', plateX + 4, plateY - 4);
+      }
+    });
+
+    // Pass 2: Draw object bounding boxes and labels
     predictions.forEach(pred => {
       const [x, y, w, h] = pred.bbox;
       const dist = estimateDistance(pred.class, h);
@@ -154,6 +247,17 @@ function App() {
       ctx.fillStyle = '#000';
       ctx.font = 'bold 14px Inter';
       ctx.fillText(`${pred.class} ${dist.toFixed(1)}m (${conf}%)`, x + 4, y - 6);
+
+      // Privacy status overlay
+      if (pred.class === 'person') {
+        ctx.fillStyle = '#ef4444';
+        ctx.font = 'bold 10px Inter';
+        ctx.fillText('[PRIVACY BLUR: ACTIVE]', x + 4, y + 15);
+      } else if (['car', 'truck', 'bus', 'motorcycle'].includes(pred.class)) {
+        ctx.fillStyle = '#fbbf24';
+        ctx.font = 'bold 10px Inter';
+        ctx.fillText('[PLATE BLUR: ACTIVE]', x + 4, y + 15);
+      }
     });
 
     if (predictions.length > 0) {
@@ -249,9 +353,9 @@ function App() {
           <div className="video-feed">
             <div style={{ position: 'relative', width: '100%', height: '100%' }}>
               <video ref={videoRef} autoPlay playsInline muted
-                style={{ width: '100%', height: '100%', objectFit: 'cover', display: usingBrowserCam ? 'block' : 'none' }} />
+                style={{ position: 'absolute', top: 0, left: 0, width: '1px', height: '1px', opacity: 0 }} />
               <canvas ref={canvasRef}
-                style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', objectFit: 'cover', display: usingBrowserCam ? 'block' : 'none' }} />
+                style={{ width: '100%', height: '100%', objectFit: 'cover', display: usingBrowserCam ? 'block' : 'none' }} />
               {!usingBrowserCam && (
                 <div className="video-placeholder">
                   <Camera size={48} opacity={0.5} />
@@ -315,9 +419,9 @@ function App() {
         <div className="video-feed" style={{ height: '400px', flex: 1 }}>
           <div style={{ position: 'relative', width: '100%', height: '100%' }}>
             <video ref={videoRef} autoPlay playsInline muted
-              style={{ width: '100%', height: '100%', objectFit: 'cover', display: usingBrowserCam ? 'block' : 'none' }} />
+              style={{ position: 'absolute', top: 0, left: 0, width: '1px', height: '1px', opacity: 0 }} />
             <canvas ref={canvasRef}
-              style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', objectFit: 'cover', display: usingBrowserCam ? 'block' : 'none' }} />
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: usingBrowserCam ? 'block' : 'none' }} />
             {!usingBrowserCam && (
               <div className="video-placeholder">
                 <Camera size={48} opacity={0.5} />
