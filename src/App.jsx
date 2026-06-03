@@ -168,15 +168,15 @@ function App() {
       const [x, y, w, h] = pred.bbox;
 
       if (pred.class === 'person') {
-        // Blur the entire face zone (top 40% of person bounding box)
+        // Blur the face zone — top 75% of person bounding box covers full face
         const faceX = x;
         const faceY = y;
         const faceW = w;
-        const faceH = h * 0.40;
+        const faceH = h * 0.75;
 
-        // Apply 5 passes of pixelation blur for a strong effect
-        for (let i = 0; i < 5; i++) {
-          blurRegion(video, ctx, faceX, faceY, faceW, faceH, 8);
+        // Apply 8 passes of strong pixelation blur (size=4 = very heavy pixelation)
+        for (let i = 0; i < 8; i++) {
+          blurRegion(video, ctx, faceX, faceY, faceW, faceH, 4);
         }
 
         // Red dashed border around face zone
@@ -200,9 +200,9 @@ function App() {
         const plateX = x + (w - plateW) / 2;
         const plateY = y + h * 0.70;
 
-        // Apply 3 passes for plate blur
-        for (let i = 0; i < 3; i++) {
-          blurRegion(video, ctx, plateX, plateY, plateW, plateH, 6);
+        // Apply 5 passes for plate blur
+        for (let i = 0; i < 5; i++) {
+          blurRegion(video, ctx, plateX, plateY, plateW, plateH, 4);
         }
 
         // Gold dashed border around plate zone
